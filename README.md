@@ -29,6 +29,3 @@ Pipeline em Python que extrai dados de abastecimento diretamente do **SQL Server
 - **XlsxWriter:** Geração das planilhas Excel multi-abas.
 - **Anthropic SDK (`anthropic`):** Integração com a API do Claude.
 - **Python-Dotenv:** Gerenciamento seguro de variáveis de ambiente.
-=======
-- **Python-Dotenv:** Gerenciamento seguro de variáveis de ambiente.
-

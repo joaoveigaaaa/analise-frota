@@ -1,6 +1,6 @@
 # Automação de Análise de Abastecimento e Relatórios de Frota com IA
 
-Pipeline em Python que extrai dados de abastecimento diretamente do **SQL Server**, valida métricas de eficiência e inconsistências de hodômetro com **Pandas**, gera planilhas executivas multi-abas em **Excel** e utiliza a **API do Claude (Anthropic)** para redigir relatórios quinzenais automatizados sobre o desempenho da frota.
+Pipeline em Python que extrai dados de abastecimento diretamente do **SQL Server**, valida métricas de eficiência e inconsistências de hodômetro com **Pandas**, gera planilhas executivas multi-abas em **Excel** e utiliza a **API do Claude (Anthropic)** para redigir relatórios semanais automatizados sobre o desempenho da frota.
 
 ---
 
@@ -28,4 +28,8 @@ Pipeline em Python que extrai dados de abastecimento diretamente do **SQL Server
 - **SQLAlchemy & PyODBC:** Conexão com Microsoft SQL Server (ODBC Driver 18).
 - **XlsxWriter:** Geração das planilhas Excel multi-abas.
 - **Anthropic SDK (`anthropic`):** Integração com a API do Claude.
+<<<<<<< HEAD
 - **Python-Dotenv:** Gerenciamento seguro de variáveis de ambiente.
+=======
+- **Python-Dotenv:** Gerenciamento seguro de variáveis de ambiente.
+>>>>>>> 6ca809b (update analise-frota)

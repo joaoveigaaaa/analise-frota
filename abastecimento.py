@@ -1,6 +1,5 @@
 import logging
 import os
-import re
 import smtplib
 import ssl
 import sys
@@ -12,356 +11,239 @@ import pandas as pd
 from anthropic import Anthropic
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
- 
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-load_dotenv(os.path.join(BASE_DIR, ".env"))
- 
+BASE = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(BASE, ".env"))
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
-    handlers=[
-        logging.StreamHandler(),
-        logging.FileHandler(os.path.join(BASE_DIR, "abastecimento.log"), encoding="utf-8"),
-    ],
+    handlers=[logging.StreamHandler(), logging.FileHandler(os.path.join(BASE, "abastecimento.log"), encoding="utf-8")],
 )
 log = logging.getLogger("abastecimento")
 
-server = os.getenv("DB_SERVER")
-database = os.getenv("DB_DATABASE")
-objeto = os.getenv("DB_OBJETO")
-username = os.getenv("DB_USERNAME")
-password = os.getenv("DB_PASSWORD")
-driver = os.getenv("DB_DRIVER") or "{ODBC Driver 18 for SQL Server}"
-anthropic_api_key = (os.getenv("ANTHROPIC_API_KEY") or "").strip()
- 
-email_remetente = (os.getenv("EMAIL_REMETENTE") or "").strip()
-email_senha = (os.getenv("EMAIL_SENHA") or "").strip()
-email_destinatarios = (os.getenv("EMAIL_DESTINATARIOS") or "").strip()
-smtp_servidor = (os.getenv("SMTP_SERVIDOR") or "smtp.gmail.com").strip()
-smtp_porta = int(os.getenv("SMTP_PORTA") or 587)
- 
-DIAS_RETROATIVOS = int(os.getenv("DIAS_RETROATIVOS") or 15)
+def env(chave, padrao=""):
+    return (os.getenv(chave) or padrao).strip()
 
-COMBUSTIVEIS_EXCLUIDOS = [
-    c.strip().upper()
-    for c in (os.getenv("COMBUSTIVEIS_EXCLUIDOS") or "ARLA").split(",")
-    if c.strip()
-]
-  
-def validar_config():
-    faltando = [
-        nome
-        for nome, valor in {"DB_SERVER": server, "DB_DATABASE": database, "DB_OBJETO": objeto}.items()
-        if not valor
-    ]
-    if faltando:
-        raise RuntimeError(f"Variáveis obrigatórias ausentes no .env: {', '.join(faltando)}")
-    if not re.fullmatch(r"[A-Za-z0-9_\.\[\]]+", objeto):
-        raise RuntimeError(f"DB_OBJETO inválido (esperado schema.view): {objeto!r}")
+DIAS = 7
+EXCLUIR = [x.strip().upper() for x in env("COMBUSTIVEIS_EXCLUIDOS", "ARLA").split(",") if x.strip()]
+LINHA = "=" * 60
 
-def conectar_engine():
-    if username and password:
-        pwd = "{" + password.replace("}", "}}") + "}" 
-        conn_str = (
-            f"DRIVER={driver};SERVER={server};DATABASE={database};"
-            f"UID={username};PWD={pwd};TrustServerCertificate=yes;"
-        )
+def num(v, c=2):
+    return "n/d" if pd.isna(v) else f"{v:,.{c}f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+def brl(v):
+    return "n/d" if pd.isna(v) else f"R$ {num(v)}"
+
+def div(a, b):
+    return a / b if pd.notna(b) and b > 0 else np.nan
+
+def engine():
+    if env("DB_USERNAME") and env("DB_PASSWORD"):
+        pwd = "{" + env("DB_PASSWORD").replace("}", "}}") + "}"
+        auth = f"UID={env('DB_USERNAME')};PWD={pwd};"
     else:
-        conn_str = (
-            f"DRIVER={driver};SERVER={server};DATABASE={database};"
-            f"Trusted_Connection=yes;TrustServerCertificate=yes;"
-        )
-    params = urllib.parse.quote_plus(conn_str)
-    return create_engine(f"mssql+pyodbc:///?odbc_connect={params}")
+        auth = "Trusted_Connection=yes;"
+    cs = (f"DRIVER={env('DB_DRIVER', '{ODBC Driver 18 for SQL Server}')};SERVER={env('DB_SERVER')};"
+          f"DATABASE={env('DB_DATABASE')};{auth}TrustServerCertificate=yes;")
+    return create_engine("mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(cs))
 
-def tratar_dados(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
+def tratar(df):
+    tipo = df["TIPO_COMBUSTIVEL"].fillna("").astype(str).str.upper()
+    df = df[~tipo.apply(lambda t: any(x in t for x in EXCLUIR))].copy()
+    for c in ("FILIAL", "MOTORISTA", "NOME_FORNECEDOR"):
+        df[c] = df[c].fillna("N/D")
 
-    if COMBUSTIVEIS_EXCLUIDOS and "TIPO_COMBUSTIVEL" in df.columns:
-        tipo = df["TIPO_COMBUSTIVEL"].fillna("").astype(str).str.upper()
-        mascara = pd.Series(False, index=df.index)
-        for excluido in COMBUSTIVEIS_EXCLUIDOS:
-            mascara |= tipo.str.contains(excluido, regex=False)
-        removidos = int(mascara.sum())
-        if removidos:
-            log.info("Ignorando %d registros de combustíveis excluídos: %s", removidos, COMBUSTIVEIS_EXCLUIDOS)
-        df = df[~mascara].copy()
-
-    cols_dup = [c for c in ["PLACA", "SERIE_NF", "NF", "LITROS", "VALOR_EMISSAO"] if c in df.columns]
-    dups = int(df.duplicated(subset=cols_dup).sum())
-    if dups:
-        log.warning("%d linhas duplicadas (mesma placa/NF/litros/valor). Verifique a view.", dups)
- 
-    erro_hodometro = df["KM_ATUAL"] < df["ULT_KM"]
-
-    km_calc = df["KM_ATUAL"] - df["ULT_KM"]
-    km = df["KM_RODADO"].where(df["KM_RODADO"] > 0, km_calc)
+    df["ERRO_HODO"] = df["KM_ATUAL"] < df["ULT_KM"]
+    km = df["KM_RODADO"].where(df["KM_RODADO"] > 0, df["KM_ATUAL"] - df["ULT_KM"])
     df["KM_RODADO"] = km.where(km > 0)
+    ok = df["KM_RODADO"].notna()
+    df["LITROS_OK"] = df["LITROS"].where(ok)       # só abastecimentos com km válido
+    df["VALOR_OK"] = df["VALOR_EMISSAO"].where(ok)
 
-    litros_ok = df["LITROS"].where(df["LITROS"] > 0)
-    media_calc = (df["KM_RODADO"] / litros_ok).round(2)
-    df["MEDIA_REALIZADA"] = df["MEDIA_REALIZADA"].where(df["MEDIA_REALIZADA"] > 0, media_calc)
- 
+    media = df["KM_RODADO"] / df["LITROS"].where(df["LITROS"] > 0)
+    df["MEDIA_REALIZADA"] = df["MEDIA_REALIZADA"].where(df["MEDIA_REALIZADA"] > 0, media).round(2)
     df["CUSTO_POR_KM"] = (df["VALOR_EMISSAO"] / df["KM_RODADO"]).round(2)
-    df["DIFERENCA_MEDIA"] = (df["MEDIA_REALIZADA"] - df["MEDIA_ESPERADA"]).round(2)
- 
-    sem_meta = df["MEDIA_ESPERADA"].isna() | (df["MEDIA_ESPERADA"] <= 0)
-    sem_media = df["MEDIA_REALIZADA"].isna()
- 
-    condicoes = [
-        erro_hodometro,
-        sem_meta,
-        sem_media,
-        df["MEDIA_REALIZADA"] < df["MEDIA_ESPERADA"] * 0.85,
-        df["MEDIA_REALIZADA"] < df["MEDIA_ESPERADA"],
-    ]
-    rotulos = [
-        "ERRO HODOMETRO (KM ATUAL < ULT KM)",
-        "SEM META (MEDIA_ESPERADA INVALIDA)",
-        "DADOS INVALIDOS (SEM KM/LITROS)",
-        "ALERTA CRITICO (>15% ABAIXO DA META)",
-        "ABAIXO DA META",
-    ]
-    df["DIAGNOSTICO"] = np.select(condicoes, rotulos, default="NORMAL")
+
+    meta = df["MEDIA_ESPERADA"].where(df["MEDIA_ESPERADA"] > 0)
+    df["DIAGNOSTICO"] = np.select(
+        [df["ERRO_HODO"], meta.isna(), df["MEDIA_REALIZADA"].isna(),
+         df["MEDIA_REALIZADA"] < meta * 0.85, df["MEDIA_REALIZADA"] < meta],
+        ["ERRO HODOMETRO", "SEM META", "SEM KM/LITROS VALIDOS", "CRITICO (>15% ABAIXO)", "ABAIXO DA META"],
+        default="NORMAL",
+    )
     return df
- 
- 
-def montar_resumo(df: pd.DataFrame) -> pd.DataFrame:
-    resumo = (
-        df.groupby("PLACA", as_index=False)
-        .agg(
-            MARCA=("MARCA", "first"),
-            MODELO=("MODELO", "first"),
-            FILIAL=("FILIAL", "last"),
-            QTD_ABASTECIMENTOS=("NF", "size"),
-            TOTAL_LITROS=("LITROS", "sum"),
-            TOTAL_KM_RODADO=("KM_RODADO", "sum"),
-            VALOR_TOTAL=("VALOR_EMISSAO", "sum"),
-            META_MEDIA=("MEDIA_ESPERADA", "mean"),
+
+def resumir(df, chave):
+    """Uma função para todos os cortes: veículo, filial, motorista, posto."""
+    g = df.groupby(chave)
+    r = g.agg(ABASTECIMENTOS=("LITROS", "size"), LITROS=("LITROS", "sum"), KM=("KM_RODADO", "sum"),
+              VALOR=("VALOR_EMISSAO", "sum"), _L=("LITROS_OK", "sum"), _V=("VALOR_OK", "sum"))
+    r["KM_L"] = r["KM"] / r["_L"].where(r["_L"] > 0)
+    r["CUSTO_KM"] = r["_V"] / r["KM"].where(r["KM"] > 0)
+    r["PRECO_LITRO"] = r["VALOR"] / r["LITROS"].where(r["LITROS"] > 0)
+
+    if chave == "PLACA":
+        r["MODELO"], r["FILIAL"] = g["MODELO"].first(), g["FILIAL"].last()
+        r["META"] = g["MEDIA_ESPERADA"].mean()
+        r["ERROS_HODOMETRO"] = g["ERRO_HODO"].sum().astype(int)
+        meta = r["META"].where(r["META"] > 0)
+        r["VS_META_%"] = (r["KM_L"] / meta - 1) * 100
+        r["DIAGNOSTICO"] = np.select(
+            [r["KM_L"].isna(), meta.isna(), r["KM_L"] < meta * 0.85, r["KM_L"] < meta],
+            ["SEM DADOS", "SEM META", "CRITICO (>15% ABAIXO)", "ABAIXO DA META"],
+            default="DENTRO DA META",
         )
-    )
+    return r.drop(columns=["_L", "_V"]).round(2).sort_values("KM", ascending=False).reset_index()
 
-    resumo["MEDIA_GERAL"] = (
-        resumo["TOTAL_KM_RODADO"] / resumo["TOTAL_LITROS"].where(resumo["TOTAL_LITROS"] > 0)
-    )
-    resumo = resumo.round(2).sort_values("TOTAL_KM_RODADO", ascending=False).reset_index(drop=True)
-    return resumo
+def relatorio(df, veic, periodo):
+    km = veic["KM"].sum()
+    L = [f"RELATÓRIO SEMANAL DE FROTA — COMBUSTÍVEL", f"Período: {periodo}", LINHA, "",
+         "1. RESUMO",
+         f"- Veículos: {len(veic)} | Abastecimentos: {len(df)}",
+         f"- KM rodados: {num(km, 0)} km | Litros: {num(veic['LITROS'].sum(), 0)} L",
+         f"- Gasto: {brl(veic['VALOR'].sum())}",
+         f"- Média da frota: {num(div(km, df['LITROS_OK'].sum()))} km/L",
+         f"- Custo por km rodado: {brl(div(df['VALOR_OK'].sum(), km))}", "", "2. SITUAÇÃO VS META"]
+    cont = veic["DIAGNOSTICO"].value_counts()
+    for rot in ("DENTRO DA META", "ABAIXO DA META", "CRITICO (>15% ABAIXO)"):
+        L.append(f"- {rot.capitalize()}: {int(cont.get(rot, 0))}")
+    L.append(f"- Sem meta/dados: {int(cont.get('SEM META', 0) + cont.get('SEM DADOS', 0))}")
 
-def montar_fatos(resumo: pd.DataFrame) -> tuple[str, str]:
-    """Retorna (texto de fatos do caminhão líder, linha com a média da frota)."""
-    top = resumo.iloc[0]
-    media_frota = resumo["TOTAL_KM_RODADO"].sum() / resumo["TOTAL_LITROS"].sum()
- 
-    def fmt(v, casas=2):
-        return "n/d" if pd.isna(v) else f"{v:,.{casas}f}".replace(",", "X").replace(".", ",").replace("X", ".")
- 
-    fatos = (
-        f"- Placa do caminhão que mais rodou: {top['PLACA']} ({top['MARCA']} {top['MODELO']})\n"
-        f"- KM rodados no período: {fmt(top['TOTAL_KM_RODADO'], 0)} km\n"
-        f"- Litros abastecidos: {fmt(top['TOTAL_LITROS'], 0)} L\n"
-        f"- Média realizada: {fmt(top['MEDIA_GERAL'])} km/L (meta: {fmt(top['META_MEDIA'])} km/L)"
-    )
-    frota = (
-        f"Média da frota no período: {fmt(media_frota)} km/L "
-        f"({len(resumo)} veículos, {fmt(resumo['TOTAL_KM_RODADO'].sum(), 0)} km, "
-        f"{fmt(resumo['TOTAL_LITROS'].sum(), 0)} L)"
-    )
-    return fatos, frota
- 
- 
-def gerar_relatorio_claude(resumo: pd.DataFrame, periodo_texto: str, fatos: str, frota: str) -> str | None:
-    """Retorna o texto do Claude ou None se falhar (nunca devolve mensagem de erro como relatório)."""
-    if not anthropic_api_key:
-        log.warning("ANTHROPIC_API_KEY não configurada.")
+    crit = veic[veic["DIAGNOSTICO"].str.startswith("CRITICO")].sort_values("VS_META_%")
+    L += ["", "3. VEÍCULOS CRÍTICOS"]
+    if crit.empty:
+        L.append("- Nenhum nesta semana.")
+    for _, r in crit.head(5).iterrows():
+        L.append(f"- {r['PLACA']} ({r['MODELO']}): {num(r['KM_L'])} km/L vs meta {num(r['META'])} "
+                 f"({num(r['VS_META_%'], 1)}%) | {num(r['KM'], 0)} km | {brl(r['CUSTO_KM'])}/km")
+    if len(crit) > 5:
+        L.append(f"- ... e mais {len(crit) - 5} (veja a aba por_veiculo)")
+
+    erros = df[df["ERRO_HODO"]]["PLACA"].value_counts()
+    sem_km = int((df["KM_RODADO"].isna() & ~df["ERRO_HODO"]).sum())
+    L += ["", "4. QUALIDADE DOS DADOS"]
+    if erros.empty and not sem_km:
+        L.append("- Nenhuma inconsistência.")
+    if not erros.empty:
+        L.append(f"- {int(erros.sum())} erro(s) de hodômetro: " + ", ".join(f"{p} ({n})" for p, n in erros.head(8).items()))
+    if sem_km:
+        L.append(f"- {sem_km} abastecimento(s) sem KM válido (fora do km/L e custo/km)")
+    return "\n".join(L)
+
+def analise_ia(base, periodo):
+    chave = env("ANTHROPIC_API_KEY")
+    if not chave:
         return None
- 
-    tabela = resumo.head(15)[
-        ["PLACA", "MODELO", "TOTAL_KM_RODADO", "TOTAL_LITROS", "MEDIA_GERAL", "META_MEDIA"]
-    ].to_string(index=False)
- 
-    prompt = f"""
-Você é um analista de gestão de frotas. Escreva um relatório curto, objetivo e direto em português
-sobre o período de {periodo_texto}.
- 
-Os números abaixo JÁ FORAM CALCULADOS e estão corretos. Use-os exatamente como estão, sem recalcular:
- 
-{fatos}
- 
-{frota}
- 
-Estrutura do relatório:
-1. Qual caminhão mais rodou, quantos km e quantos litros gastou.
-2. A média km/L realizada frente à meta.
-3. Um breve comentário comparando-o com o restante da frota (use a média da frota e a tabela abaixo).
- 
-Top 15 veículos por km rodado:
-{tabela}
-"""
+    prompt = (
+        f"Você é um analista sênior de frotas. Abaixo está o relatório semanal ({periodo}); os números estão corretos, "
+        f"não recalcule nem invente dados.\n\n{base}\n\n"
+        "Escreva só a seção '5. ANÁLISE E RECOMENDAÇÕES': um parágrafo de até 4 linhas com a leitura geral e "
+        "3 a 5 recomendações práticas e priorizadas, cada uma começando com '- ' e citando a placa ou dado que a justifica. "
+        "Texto simples, sem markdown. Causas prováveis devem ser indicadas como hipótese a verificar."
+    )
     try:
-        client = Anthropic(api_key=anthropic_api_key, timeout=60)
-        response = client.messages.create(
-            model="claude-sonnet-4-6",
-            max_tokens=1024,
-            messages=[{"role": "user", "content": prompt}],
-        )
-        return response.content[0].text
+        r = Anthropic(api_key=chave, timeout=60).messages.create(
+            model="claude-sonnet-4-6", max_tokens=900, messages=[{"role": "user", "content": prompt}])
+        return r.content[0].text.strip().replace("**", "")
     except Exception:
-        log.exception("Falha ao gerar relatório via Claude")
+        log.exception("Falha na análise via Claude")
         return None
 
-def enviar_email(assunto: str, corpo: str, caminho_excel: str | None = None) -> bool:
-    if not (email_remetente and email_senha and email_destinatarios):
-        log.warning("Configurações de e-mail incompletas no .env. Envio ignorado.")
-        return False
- 
-    destinatarios = [d.strip() for d in email_destinatarios.split(",") if d.strip()]
- 
+def salvar_excel(caminho, texto, abas):
+    with pd.ExcelWriter(caminho, engine="xlsxwriter", datetime_format="dd/mm/yyyy") as w:
+        pd.DataFrame({"RELATORIO": texto.splitlines()}).to_excel(w, sheet_name="Relatorio", index=False)
+        w.sheets["Relatorio"].set_column(0, 0, 110)
+        for nome, d in abas.items():
+            d.to_excel(w, sheet_name=nome, index=False)
+            ws = w.sheets[nome]
+            ws.freeze_panes(1, 0)
+            ws.autofilter(0, 0, max(len(d), 1), max(len(d.columns) - 1, 0))
+            ws.set_column(0, max(len(d.columns) - 1, 0), 16)
+
+def enviar_email(assunto, corpo, anexo=None):
+    rem, senha, dest = env("EMAIL_REMETENTE"), env("EMAIL_SENHA"), env("EMAIL_DESTINATARIOS")
+    if not (rem and senha and dest):
+        log.warning("E-mail não configurado; envio ignorado.")
+        return
     msg = EmailMessage()
-    msg["Subject"] = assunto
-    msg["From"] = email_remetente
-    msg["To"] = ", ".join(destinatarios)
+    msg["Subject"], msg["From"] = assunto, rem
+    msg["To"] = ", ".join(d.strip() for d in dest.split(",") if d.strip())
     msg.set_content(corpo)
- 
-    if caminho_excel:
-        with open(caminho_excel, "rb") as f:
-            msg.add_attachment(
-                f.read(),
-                maintype="application",
-                subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                filename=os.path.basename(caminho_excel),
-            )
- 
+    if anexo:
+        with open(anexo, "rb") as f:
+            msg.add_attachment(f.read(), maintype="application",
+                               subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                               filename=os.path.basename(anexo))
     try:
-        with smtplib.SMTP(smtp_servidor, smtp_porta, timeout=30) as s:
+        with smtplib.SMTP(env("SMTP_SERVIDOR", "smtp.gmail.com"), int(env("SMTP_PORTA", "587")), timeout=30) as s:
             s.starttls(context=ssl.create_default_context())
-            s.login(email_remetente, email_senha)
+            s.login(rem, senha)
             s.send_message(msg)
-        log.info("E-mail enviado para: %s", ", ".join(destinatarios))
-        return True
+        log.info("E-mail enviado.")
     except Exception:
         log.exception("Falha ao enviar e-mail")
-        return False
 
-def formatar_aba(writer, nome: str, df: pd.DataFrame, largura_max: int = 45):
-    ws = writer.sheets[nome]
-    ws.freeze_panes(1, 0)
-    if len(df.columns):
-        ws.autofilter(0, 0, max(len(df), 1), len(df.columns) - 1)
-    for i, col in enumerate(df.columns):
-        amostra = df.iloc[:200, i]
-        maior = amostra.map(lambda v: len(str(v)) if pd.notna(v) else 0).max() if len(amostra) else 0
-        largura = max(len(str(col)), int(maior)) + 2
-        ws.set_column(i, i, min(largura, largura_max))
- 
-def salvar_excel(caminho: str, df: pd.DataFrame, resumo: pd.DataFrame, relatorio_texto: str):
-    alertas = df[df["DIAGNOSTICO"] != "NORMAL"]
-    linhas_relatorio = pd.DataFrame({"RELATORIO": relatorio_texto.splitlines() or [relatorio_texto]})
- 
-    with pd.ExcelWriter(caminho, engine="xlsxwriter", datetime_format="dd/mm/yyyy") as writer:
-        abas = {
-            "abastecimento": df,
-            "resumo_veiculo": resumo,
-            "Alertas_e_Desvios": alertas,
-            "Relatorio_Claude": linhas_relatorio,
-        }
-        for nome, dados in abas.items():
-            dados.to_excel(writer, sheet_name=nome, index=False)
-            formatar_aba(writer, nome, dados)
-
-        wrap = writer.book.add_format({"text_wrap": True, "valign": "top"})
-        writer.sheets["Relatorio_Claude"].set_column(0, 0, 120, wrap)
- 
-        vermelho = writer.book.add_format({"bg_color": "#F8CBAD"})
-        ws = writer.sheets["Alertas_e_Desvios"]
-        if len(alertas):
-            col_diag = alertas.columns.get_loc("DIAGNOSTICO")
-            for texto in ("ALERTA CRITICO", "ERRO HODOMETRO"):
-                ws.conditional_format(
-                    1, 0, len(alertas), len(alertas.columns) - 1,
-                    {
-                        "type": "formula",
-                        "criteria": f'=ISNUMBER(SEARCH("{texto}",${chr(65 + col_diag)}2))',
-                        "format": vermelho,
-                    },
-                )
-
-def analisar_abastecimentos(dias_retroativos: int = DIAS_RETROATIVOS) -> int:
-    validar_config()
+def main():
+    obj = env("DB_OBJETO")
+    if not (env("DB_SERVER") and env("DB_DATABASE") and obj.replace(".", "").replace("_", "").isalnum()):
+        raise RuntimeError("Verifique DB_SERVER, DB_DATABASE e DB_OBJETO no .env")
 
     hoje = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    inicio = hoje - timedelta(days=dias_retroativos)
-    periodo_texto = f"{inicio:%d/%m/%Y} a {(hoje - timedelta(days=1)):%d/%m/%Y}"
-    log.info("Iniciando análise: %s", periodo_texto)
- 
-    engine = conectar_engine()
-    query = f"""
-        SELECT
-            DATA_TRANSACAO, PLACA, MARCA, MODELO, DESCRICAO, MOTORISTA,
-            FILIAL, TIPO_COMBUSTIVEL, LITROS, ULT_KM, KM_ATUAL,
-            VALOR_EMISSAO, KM_RODADO, MEDIA_REALIZADA, MEDIA_ESPERADA,
-            COD_FORCENEDOR, NOME_FORNECEDOR, SERIE_NF, NF
-        FROM {objeto}
-        WHERE DATA_TRANSACAO >= :inicio
-          AND DATA_TRANSACAO < :fim
-        ORDER BY PLACA, DATA_TRANSACAO ASC, KM_ATUAL ASC
-    """
-    df = pd.read_sql(text(query), engine, params={"inicio": inicio, "fim": hoje})
- 
-    assunto = f"Relatório de Frota ({periodo_texto})"
- 
+    ini = hoje - timedelta(days=DIAS)
+    periodo = f"{ini:%d/%m/%Y} a {hoje - timedelta(days=1):%d/%m/%Y}"
+    assunto = f"Relatório Semanal de Frota ({periodo})"
+    log.info("Iniciando análise (%d dias): %s", DIAS, periodo)
+
+    df = pd.read_sql(text(f"""
+        SELECT DATA_TRANSACAO, PLACA, MARCA, MODELO, DESCRICAO, MOTORISTA, FILIAL, TIPO_COMBUSTIVEL,
+               LITROS, ULT_KM, KM_ATUAL, VALOR_EMISSAO, KM_RODADO, MEDIA_REALIZADA, MEDIA_ESPERADA,
+               COD_FORCENEDOR, NOME_FORNECEDOR, SERIE_NF, NF
+        FROM {obj}
+        WHERE DATA_TRANSACAO >= :ini AND DATA_TRANSACAO < :fim
+        ORDER BY PLACA, DATA_TRANSACAO, KM_ATUAL"""), engine(), params={"ini": ini, "fim": hoje})
+
+    if not df.empty:
+        df = tratar(df)
     if df.empty:
-        log.warning("Nenhum registro encontrado em %s.", periodo_texto)
-        enviar_email(assunto, f"Nenhum abastecimento encontrado no período de {periodo_texto}.")
+        log.warning("Sem abastecimentos no período.")
+        enviar_email(assunto, f"Sem abastecimentos válidos no período de {periodo}.")
         return 0
- 
-    df = tratar_dados(df)
-    if df.empty:
-        log.warning("Sem registros após filtrar combustíveis.")
-        enviar_email(assunto, f"Sem abastecimentos válidos no período de {periodo_texto}.")
-        return 0
- 
-    resumo = montar_resumo(df)
-    fatos, frota = montar_fatos(resumo)
- 
-    log.info("Gerando relatório com Claude...")
-    texto_claude = gerar_relatorio_claude(resumo, periodo_texto, fatos, frota)
-    if texto_claude:
-        relatorio_texto = texto_claude
-    else:
-      
-        relatorio_texto = (
-            "(Texto automático — análise do Claude indisponível nesta execução.)\n\n"
-            f"{fatos}\n\n{frota}"
-        )
- 
-    pasta_saida = os.path.join(BASE_DIR, "relatorios")
-    os.makedirs(pasta_saida, exist_ok=True)
-    carimbo = hoje.strftime("%Y-%m-%d")
-    arquivo_excel = os.path.join(pasta_saida, f"abastecimento_{carimbo}.xlsx")
-    arquivo_txt = os.path.join(pasta_saida, f"resumo_claude_{carimbo}.txt")
- 
-    salvar_excel(arquivo_excel, df, resumo, relatorio_texto)
- 
-    with open(arquivo_txt, "w", encoding="utf-8") as f:
-        f.write(f"RELATÓRIO DE FROTA ({periodo_texto})\n")
-        f.write("=" * 60 + "\n\n")
-        f.write(relatorio_texto)
- 
-    log.info("Relatórios salvos em:\n - %s\n - %s", arquivo_excel, arquivo_txt)
- 
-    corpo = (
-        f"Olá,\n\n"
-        f"Segue a análise automatizada dos abastecimentos referente ao período de {periodo_texto}:\n\n"
-        f"{'=' * 60}\n{relatorio_texto}\n{'=' * 60}\n\n"
-        f"A planilha detalhada com os abastecimentos, resumo por placa e alertas de desvio segue em anexo.\n"
-    )
-    enviar_email(assunto, corpo, arquivo_excel)
+
+    veic = resumir(df, "PLACA")
+    base = relatorio(df, veic, periodo)
+    analise = analise_ia(base, periodo)
+    texto = base + "\n\n5. ANÁLISE E RECOMENDAÇÕES\n" + (
+        analise or "- Análise automática indisponível nesta execução; os números acima estão completos.") + "\n\n" + LINHA
+
+    df["DATA"] = pd.to_datetime(df["DATA_TRANSACAO"]).dt.date
+    por_dia = df.groupby("DATA").agg(LITROS=("LITROS", "sum"), VALOR=("VALOR_EMISSAO", "sum"),
+                                     ABASTECIMENTOS=("LITROS", "size")).round(2).reset_index()
+    detalhe = df.drop(columns=["ERRO_HODO", "LITROS_OK", "VALOR_OK", "DATA"])
+    abas = {
+        "por_veiculo": veic,
+        "por_filial": resumir(df, "FILIAL"),
+        "por_motorista": resumir(df, "MOTORISTA"),
+        "por_posto": resumir(df, "NOME_FORNECEDOR"),
+        "por_dia": por_dia,
+        "alertas": detalhe[detalhe["DIAGNOSTICO"] != "NORMAL"],
+        "abastecimento": detalhe,
+    }
+
+    pasta = os.path.join(BASE, "relatorios")
+    os.makedirs(pasta, exist_ok=True)
+    xlsx = os.path.join(pasta, f"abastecimento_{hoje:%Y-%m-%d}.xlsx")
+    salvar_excel(xlsx, texto, abas)
+    with open(os.path.join(pasta, f"relatorio_frota_{hoje:%Y-%m-%d}.txt"), "w", encoding="utf-8") as f:
+        f.write(texto)
+    log.info("Relatórios salvos em %s", pasta)
+
+    enviar_email(assunto, "Olá,\n\nSegue o relatório semanal da frota. A planilha em anexo tem o detalhamento "
+                          "por veículo, filial, motorista, posto e dia.\n\n" + texto, xlsx)
     return 0
- 
+
 if __name__ == "__main__":
     try:
-        sys.exit(analisar_abastecimentos())
+        sys.exit(main())
     except Exception:
         log.exception("Falha na execução")
         sys.exit(1)

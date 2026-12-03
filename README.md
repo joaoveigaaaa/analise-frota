@@ -32,4 +32,4 @@ Pipeline em Python que extrai dados de abastecimento diretamente do **SQL Server
 - **Python-Dotenv:** Gerenciamento seguro de variáveis de ambiente.
 =======
 - **Python-Dotenv:** Gerenciamento seguro de variáveis de ambiente.
->>>>>>> 6ca809b (update analise-frota)
+

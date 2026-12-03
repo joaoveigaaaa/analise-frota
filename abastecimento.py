@@ -12,7 +12,7 @@ from anthropic import Anthropic
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
-BASE = os.path.dirname(os.path.abspath(__file__))
+BASE = os.path.dirname(os.path.abspath(__file__)) 
 load_dotenv(os.path.join(BASE, ".env"))
 logging.basicConfig(
     level=logging.INFO,
@@ -57,7 +57,7 @@ def tratar(df):
     km = df["KM_RODADO"].where(df["KM_RODADO"] > 0, df["KM_ATUAL"] - df["ULT_KM"])
     df["KM_RODADO"] = km.where(km > 0)
     ok = df["KM_RODADO"].notna()
-    df["LITROS_OK"] = df["LITROS"].where(ok)       # só abastecimentos com km válido
+    df["LITROS_OK"] = df["LITROS"].where(ok)      
     df["VALOR_OK"] = df["VALOR_EMISSAO"].where(ok)
 
     media = df["KM_RODADO"] / df["LITROS"].where(df["LITROS"] > 0)
@@ -74,7 +74,6 @@ def tratar(df):
     return df
 
 def resumir(df, chave):
-    """Uma função para todos os cortes: veículo, filial, motorista, posto."""
     g = df.groupby(chave)
     r = g.agg(ABASTECIMENTOS=("LITROS", "size"), LITROS=("LITROS", "sum"), KM=("KM_RODADO", "sum"),
               VALOR=("VALOR_EMISSAO", "sum"), _L=("LITROS_OK", "sum"), _V=("VALOR_OK", "sum"))
@@ -229,7 +228,7 @@ def main():
         "abastecimento": detalhe,
     }
 
-    pasta = os.path.join(BASE, "relatorios")
+    pasta = os.path.join(BASE, "relatorios")  
     os.makedirs(pasta, exist_ok=True)
     xlsx = os.path.join(pasta, f"abastecimento_{hoje:%Y-%m-%d}.xlsx")
     salvar_excel(xlsx, texto, abas)

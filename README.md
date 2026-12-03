@@ -6,7 +6,7 @@ Pipeline em Python que extrai dados de abastecimento diretamente do **SQL Server
 
 ## Funcionalidades
 
-- **Extração Automatizada (SQL Server):** Consulta transações de abastecimento em janelas móveis (padrão de 15 dias) via `SQLAlchemy` e `pyodbc`.
+- **Extração Automatizada (SQL Server):** Consulta transações de abastecimento em janelas móveis (padrão de 7 dias) via `SQLAlchemy` e `pyodbc`.
 - **Auditoria e Cálculo de Indicadores:**
   - Recalcula quilometragem rodada (`KM_ATUAL - ULT_KM`) e média realizada (`km/L`) quando ausentes ou zeradas na origem.
   - Calcula o custo por quilômetro rodado (`R$/km`) e o desvio em relação à meta esperada.

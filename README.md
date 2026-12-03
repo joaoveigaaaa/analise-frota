@@ -28,7 +28,6 @@ Pipeline em Python que extrai dados de abastecimento diretamente do **SQL Server
 - **SQLAlchemy & PyODBC:** Conexão com Microsoft SQL Server (ODBC Driver 18).
 - **XlsxWriter:** Geração das planilhas Excel multi-abas.
 - **Anthropic SDK (`anthropic`):** Integração com a API do Claude.
-<<<<<<< HEAD
 - **Python-Dotenv:** Gerenciamento seguro de variáveis de ambiente.
 =======
 - **Python-Dotenv:** Gerenciamento seguro de variáveis de ambiente.

@@ -21,21 +21,28 @@ logging.basicConfig(
 )
 log = logging.getLogger("abastecimento")
 
+
 def env(chave, padrao=""):
     return (os.getenv(chave) or padrao).strip()
+
 
 DIAS = 7
 EXCLUIR = [x.strip().upper() for x in env("COMBUSTIVEIS_EXCLUIDOS", "ARLA").split(",") if x.strip()]
 LINHA = "=" * 60
+MIN_KM = float(env("MIN_KM_COMPARACAO", "100"))       
+VARIACAO = float(env("VARIACAO_MIN_PERCENTUAL", "5"))  
 
 def num(v, c=2):
     return "n/d" if pd.isna(v) else f"{v:,.{c}f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
+
 def brl(v):
     return "n/d" if pd.isna(v) else f"R$ {num(v)}"
 
+
 def div(a, b):
     return a / b if pd.notna(b) and b > 0 else np.nan
+
 
 def engine():
     if env("DB_USERNAME") and env("DB_PASSWORD"):
@@ -57,7 +64,7 @@ def tratar(df):
     km = df["KM_RODADO"].where(df["KM_RODADO"] > 0, df["KM_ATUAL"] - df["ULT_KM"])
     df["KM_RODADO"] = km.where(km > 0)
     ok = df["KM_RODADO"].notna()
-    df["LITROS_OK"] = df["LITROS"].where(ok)      
+    df["LITROS_OK"] = df["LITROS"].where(ok)       
     df["VALOR_OK"] = df["VALOR_EMISSAO"].where(ok)
 
     media = df["KM_RODADO"] / df["LITROS"].where(df["LITROS"] > 0)
@@ -72,6 +79,7 @@ def tratar(df):
         default="NORMAL",
     )
     return df
+
 
 def resumir(df, chave):
     g = df.groupby(chave)
@@ -94,7 +102,70 @@ def resumir(df, chave):
         )
     return r.drop(columns=["_L", "_V"]).round(2).sort_values("KM", ascending=False).reset_index()
 
-def relatorio(df, veic, periodo):
+def kpis(df):
+    km = df["KM_RODADO"].sum()
+    return div(km, df["LITROS_OK"].sum()), div(df["VALOR_OK"].sum(), km)
+
+
+def comparar(atual, ant):
+    cols = ["PLACA", "KM", "KM_L", "CUSTO_KM", "DIAGNOSTICO"]
+    c = atual[["PLACA", "MODELO"] + cols[1:]].merge(ant[cols], on="PLACA", how="left", suffixes=("", "_ANT"))
+    c["VAR_KM_L_%"] = (c["KM_L"] / c["KM_L_ANT"].where(c["KM_L_ANT"] > 0) - 1) * 100
+    c["VAR_CUSTO_KM_%"] = (c["CUSTO_KM"] / c["CUSTO_KM_ANT"].where(c["CUSTO_KM_ANT"] > 0) - 1) * 100
+    return c.round(2)
+
+
+def observacoes(atual_df, ant_df, veic, comp):
+    def lista(d, fmt):
+        return [fmt(r) for _, r in d.iterrows()] or ["- Nenhum."]
+
+    def comp_fmt(r):
+        return (f"- {r['PLACA']} ({r['MODELO']}): {num(r['KM_L_ANT'])} → {num(r['KM_L'])} km/L "
+                f"({num(r['VAR_KM_L_%'], 1)}%) | custo/km {brl(r['CUSTO_KM_ANT'])} → {brl(r['CUSTO_KM'])}")
+
+    def meta_fmt(r):
+        return (f"- {r['PLACA']} ({r['MODELO']}): {num(r['KM_L'])} km/L vs meta {num(r['META'])} "
+                f"({num(r['VS_META_%'], 1)}%) | {num(r['KM'], 0)} km")
+
+    L = ["4. OBSERVAÇÕES (comparado com a semana anterior)"]
+    kl, ck = kpis(atual_df)
+    if ant_df.empty:
+        L += ["- Sem dados da semana anterior para comparar."]
+        ant_ok = False
+    else:
+        kl0, ck0 = kpis(ant_df)
+        L += [f"- Frota: {num(kl0)} → {num(kl)} km/L ({num((kl / kl0 - 1) * 100, 1)}%) | "
+              f"custo/km {brl(ck0)} → {brl(ck)} ({num((ck / ck0 - 1) * 100, 1)}%)"]
+        ant_ok = True
+
+    L += ["", "FICAR DE OLHO"]
+    crit = veic[veic["DIAGNOSTICO"].str.startswith("CRITICO")].sort_values("VS_META_%")
+    L.append("Críticos (mais de 15% abaixo da meta):")
+    L += lista(crit, meta_fmt)
+    abaixo = veic[veic["DIAGNOSTICO"] == "ABAIXO DA META"].sort_values("VS_META_%")
+    L.append("Abaixo da meta:")
+    L += lista(abaixo, meta_fmt)
+    _, ck_frota = kpis(atual_df)
+    caros = veic[(veic["KM"] >= MIN_KM) & (veic["CUSTO_KM"] > ck_frota * 1.15)].sort_values("CUSTO_KM", ascending=False)
+    L.append(f"Custo por km mais de 15% acima da média da frota ({brl(ck_frota)}):")
+    L += lista(caros, lambda r: f"- {r['PLACA']} ({r['MODELO']}): {brl(r['CUSTO_KM'])}/km | {num(r['KM_L'])} km/L")
+
+    if ant_ok:
+        ruim = lambda d: d.fillna("").str.startswith(("CRITICO", "ABAIXO"))
+        persist = comp[ruim(comp["DIAGNOSTICO"]) & ruim(comp["DIAGNOSTICO_ANT"])]
+        L.append("Abaixo da meta ou críticos nas duas semanas seguidas:")
+        L += lista(persist, lambda r: f"- {r['PLACA']} ({r['MODELO']}): {r['DIAGNOSTICO_ANT']} → {r['DIAGNOSTICO']}")
+
+        elig = comp[(comp["KM"] >= MIN_KM) & (comp["KM_ANT"] >= MIN_KM) & comp["VAR_KM_L_%"].notna()]
+        pior = elig[elig["VAR_KM_L_%"] <= -VARIACAO].sort_values("VAR_KM_L_%")
+        melhor = elig[elig["VAR_KM_L_%"] >= VARIACAO].sort_values("VAR_KM_L_%", ascending=False)
+        L += ["", f"PIOROU (km/L caiu {num(VARIACAO, 0)}% ou mais)"] + lista(pior, comp_fmt)
+        L += ["", f"MELHOROU (km/L subiu {num(VARIACAO, 0)}% ou mais)"] + lista(melhor, comp_fmt)
+        L += ["", f"(comparação só entre veículos com pelo menos {num(MIN_KM, 0)} km nas duas semanas)"]
+    return "\n".join(L)
+
+
+def relatorio(df, veic, periodo, obs=""):
     km = veic["KM"].sum()
     L = [f"RELATÓRIO SEMANAL DE FROTA — COMBUSTÍVEL", f"Período: {periodo}", LINHA, "",
          "1. RESUMO",
@@ -105,29 +176,31 @@ def relatorio(df, veic, periodo):
          f"- Custo por km rodado: {brl(div(df['VALOR_OK'].sum(), km))}", "", "2. SITUAÇÃO VS META"]
     cont = veic["DIAGNOSTICO"].value_counts()
     for rot in ("DENTRO DA META", "ABAIXO DA META", "CRITICO (>15% ABAIXO)"):
-        L.append(f"- {rot.capitalize()}: {int(cont.get(rot, 0))}")
-    L.append(f"- Sem meta/dados: {int(cont.get('SEM META', 0) + cont.get('SEM DADOS', 0))}")
+        L.append(f"- {rot.capitalize().replace('Critico', 'Crítico')}: {int(cont.get(rot, 0))}")
+    L.append(f"- Sem meta cadastrada: {int(cont.get('SEM META', 0))}")
+    L.append(f"- Sem dados suficientes de km/litros: {int(cont.get('SEM DADOS', 0))}")
 
     crit = veic[veic["DIAGNOSTICO"].str.startswith("CRITICO")].sort_values("VS_META_%")
     L += ["", "3. VEÍCULOS CRÍTICOS"]
     if crit.empty:
         L.append("- Nenhum nesta semana.")
-    for _, r in crit.head(5).iterrows():
+    for _, r in crit.iterrows():
         L.append(f"- {r['PLACA']} ({r['MODELO']}): {num(r['KM_L'])} km/L vs meta {num(r['META'])} "
                  f"({num(r['VS_META_%'], 1)}%) | {num(r['KM'], 0)} km | {brl(r['CUSTO_KM'])}/km")
-    if len(crit) > 5:
-        L.append(f"- ... e mais {len(crit) - 5} (veja a aba por_veiculo)")
 
     erros = df[df["ERRO_HODO"]]["PLACA"].value_counts()
     sem_km = int((df["KM_RODADO"].isna() & ~df["ERRO_HODO"]).sum())
-    L += ["", "4. QUALIDADE DOS DADOS"]
+    if obs:
+        L += ["", obs]
+    L += ["", "5. QUALIDADE DOS DADOS"]
     if erros.empty and not sem_km:
         L.append("- Nenhuma inconsistência.")
     if not erros.empty:
-        L.append(f"- {int(erros.sum())} erro(s) de hodômetro: " + ", ".join(f"{p} ({n})" for p, n in erros.head(8).items()))
+        L.append(f"- {int(erros.sum())} erro(s) de hodômetro: " + ", ".join(f"{p} ({n})" for p, n in erros.items()))
     if sem_km:
         L.append(f"- {sem_km} abastecimento(s) sem KM válido (fora do km/L e custo/km)")
     return "\n".join(L)
+
 
 def analise_ia(base, periodo):
     chave = env("ANTHROPIC_API_KEY")
@@ -136,7 +209,7 @@ def analise_ia(base, periodo):
     prompt = (
         f"Você é um analista sênior de frotas. Abaixo está o relatório semanal ({periodo}); os números estão corretos, "
         f"não recalcule nem invente dados.\n\n{base}\n\n"
-        "Escreva só a seção '5. ANÁLISE E RECOMENDAÇÕES': um parágrafo de até 4 linhas com a leitura geral e "
+        "Escreva só a seção '6. ANÁLISE E RECOMENDAÇÕES': um parágrafo de até 4 linhas com a leitura geral e "
         "3 a 5 recomendações práticas e priorizadas, cada uma começando com '- ' e citando a placa ou dado que a justifica. "
         "Texto simples, sem markdown. Causas prováveis devem ser indicadas como hipótese a verificar."
     )
@@ -159,6 +232,7 @@ def salvar_excel(caminho, texto, abas):
             ws.autofilter(0, 0, max(len(d), 1), max(len(d.columns) - 1, 0))
             ws.set_column(0, max(len(d.columns) - 1, 0), 16)
 
+
 def enviar_email(assunto, corpo, anexo=None):
     rem, senha, dest = env("EMAIL_REMETENTE"), env("EMAIL_SENHA"), env("EMAIL_DESTINATARIOS")
     if not (rem and senha and dest):
@@ -174,8 +248,12 @@ def enviar_email(assunto, corpo, anexo=None):
                                subtype="vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                                filename=os.path.basename(anexo))
     try:
-        with smtplib.SMTP(env("SMTP_SERVIDOR", "smtp.gmail.com"), int(env("SMTP_PORTA", "587")), timeout=30) as s:
-            s.starttls(context=ssl.create_default_context())
+        host, porta = env("SMTP_SERVIDOR", "smtp.gmail.com"), int(env("SMTP_PORTA", "587"))
+        ctx = ssl.create_default_context()
+        conexao = smtplib.SMTP_SSL(host, porta, timeout=30, context=ctx) if porta == 465 else smtplib.SMTP(host, porta, timeout=30)
+        with conexao as s:
+            if porta != 465:
+                s.starttls(context=ctx)
             s.login(rem, senha)
             s.send_message(msg)
         log.info("E-mail enviado.")
@@ -185,7 +263,7 @@ def enviar_email(assunto, corpo, anexo=None):
 def main():
     obj = env("DB_OBJETO")
     if not (env("DB_SERVER") and env("DB_DATABASE") and obj.replace(".", "").replace("_", "").isalnum()):
-        raise RuntimeError("Verifique DB_SERVER, DB_DATABASE e DB_OBJETO no .env")
+       raise RuntimeError("Verifique DB_SERVER, DB_DATABASE e DB_OBJETO no .env")
 
     hoje = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     ini = hoje - timedelta(days=DIAS)
@@ -199,19 +277,28 @@ def main():
                COD_FORCENEDOR, NOME_FORNECEDOR, SERIE_NF, NF
         FROM {obj}
         WHERE DATA_TRANSACAO >= :ini AND DATA_TRANSACAO < :fim
-        ORDER BY PLACA, DATA_TRANSACAO, KM_ATUAL"""), engine(), params={"ini": ini, "fim": hoje})
+        ORDER BY PLACA, DATA_TRANSACAO, KM_ATUAL"""), engine(),
+        params={"ini": ini - timedelta(days=DIAS), "fim": hoje})  
 
     if not df.empty:
+        df["DATA_TRANSACAO"] = pd.to_datetime(df["DATA_TRANSACAO"])
         df = tratar(df)
-    if df.empty:
+    atual_df = df[df["DATA_TRANSACAO"] >= ini].copy() if not df.empty else df
+    ant_df = df[df["DATA_TRANSACAO"] < ini].copy() if not df.empty else df
+    if atual_df.empty:
         log.warning("Sem abastecimentos no período.")
         enviar_email(assunto, f"Sem abastecimentos válidos no período de {periodo}.")
         return 0
 
+    df = atual_df
     veic = resumir(df, "PLACA")
-    base = relatorio(df, veic, periodo)
+    if ant_df.empty:
+        comp = pd.DataFrame()
+    else:
+        comp = comparar(veic, resumir(ant_df, "PLACA"))
+    base = relatorio(df, veic, periodo, observacoes(df, ant_df, veic, comp))
     analise = analise_ia(base, periodo)
-    texto = base + "\n\n5. ANÁLISE E RECOMENDAÇÕES\n" + (
+    texto = base + "\n\n6. ANÁLISE E RECOMENDAÇÕES\n" + (
         analise or "- Análise automática indisponível nesta execução; os números acima estão completos.") + "\n\n" + LINHA
 
     df["DATA"] = pd.to_datetime(df["DATA_TRANSACAO"]).dt.date
@@ -224,11 +311,12 @@ def main():
         "por_motorista": resumir(df, "MOTORISTA"),
         "por_posto": resumir(df, "NOME_FORNECEDOR"),
         "por_dia": por_dia,
-        "alertas": detalhe[detalhe["DIAGNOSTICO"] != "NORMAL"],
+        **({"comparativo_semana": comp} if not comp.empty else {}),
+        "alertas": detalhe[~detalhe["DIAGNOSTICO"].isin(["NORMAL", "SEM META"])],
         "abastecimento": detalhe,
     }
 
-    pasta = os.path.join(BASE, "relatorios")  
+    pasta = os.path.join(BASE, "relatorios")
     os.makedirs(pasta, exist_ok=True)
     xlsx = os.path.join(pasta, f"abastecimento_{hoje:%Y-%m-%d}.xlsx")
     salvar_excel(xlsx, texto, abas)
@@ -239,6 +327,7 @@ def main():
     enviar_email(assunto, "Olá,\n\nSegue o relatório semanal da frota. A planilha em anexo tem o detalhamento "
                           "por veículo, filial, motorista, posto e dia.\n\n" + texto, xlsx)
     return 0
+
 
 if __name__ == "__main__":
     try:

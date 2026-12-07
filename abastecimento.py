@@ -12,7 +12,7 @@ from anthropic import Anthropic
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
-BASE = os.path.dirname(os.path.abspath(__file__)) 
+BASE = os.path.dirname(os.path.abspath(__file__))  
 load_dotenv(os.path.join(BASE, ".env"))
 logging.basicConfig(
     level=logging.INFO,
@@ -280,7 +280,7 @@ def main():
         ORDER BY PLACA, DATA_TRANSACAO, KM_ATUAL"""), engine(),
         params={"ini": ini - timedelta(days=DIAS), "fim": hoje})  
 
-    if not df.empty:
+    if not df.empty:  
         df["DATA_TRANSACAO"] = pd.to_datetime(df["DATA_TRANSACAO"])
         df = tratar(df)
     atual_df = df[df["DATA_TRANSACAO"] >= ini].copy() if not df.empty else df

@@ -55,16 +55,20 @@ def engine():
     return create_engine("mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(cs))
 
 def tratar(df):
+    cols_num = ["LITROS", "ULT_KM", "KM_ATUAL", "VALOR_EMISSAO", "KM_RODADO", "MEDIA_REALIZADA", "MEDIA_ESPERADA"]
+    for c in cols_num:
+        df[c] = pd.to_numeric(df[c], errors="coerce")
+
     tipo = df["TIPO_COMBUSTIVEL"].fillna("").astype(str).str.upper()
     df = df[~tipo.apply(lambda t: any(x in t for x in EXCLUIR))].copy()
     for c in ("FILIAL", "MOTORISTA", "NOME_FORNECEDOR"):
         df[c] = df[c].fillna("N/D")
 
-    df["ERRO_HODO"] = df["KM_ATUAL"] < df["ULT_KM"]
+    df["ERRO_HODO"] = (df["KM_ATUAL"] <= df["ULT_KM"]) | df["KM_ATUAL"].isna() | df["ULT_KM"].isna()
     km = df["KM_RODADO"].where(df["KM_RODADO"] > 0, df["KM_ATUAL"] - df["ULT_KM"])
-    df["KM_RODADO"] = km.where(km > 0)
+    df["KM_RODADO"] = km.where((km > 0) & (~df["ERRO_HODO"]))
     ok = df["KM_RODADO"].notna()
-    df["LITROS_OK"] = df["LITROS"].where(ok)       
+    df["LITROS_OK"] = df["LITROS"].where(ok)
     df["VALOR_OK"] = df["VALOR_EMISSAO"].where(ok)
 
     media = df["KM_RODADO"] / df["LITROS"].where(df["LITROS"] > 0)
@@ -91,7 +95,7 @@ def resumir(df, chave):
 
     if chave == "PLACA":
         r["MODELO"], r["FILIAL"] = g["MODELO"].first(), g["FILIAL"].last()
-        r["META"] = g["MEDIA_ESPERADA"].mean()
+        r["META"] = df["MEDIA_ESPERADA"].where(df["MEDIA_ESPERADA"] > 0).groupby(df[chave]).mean()
         r["ERROS_HODOMETRO"] = g["ERRO_HODO"].sum().astype(int)
         meta = r["META"].where(r["META"] > 0)
         r["VS_META_%"] = (r["KM_L"] / meta - 1) * 100
@@ -134,8 +138,10 @@ def observacoes(atual_df, ant_df, veic, comp):
         ant_ok = False
     else:
         kl0, ck0 = kpis(ant_df)
-        L += [f"- Frota: {num(kl0)} → {num(kl)} km/L ({num((kl / kl0 - 1) * 100, 1)}%) | "
-              f"custo/km {brl(ck0)} → {brl(ck)} ({num((ck / ck0 - 1) * 100, 1)}%)"]
+        var_kl = (kl / kl0 - 1) * 100 if pd.notna(kl0) and kl0 > 0 else np.nan
+        var_ck = (ck / ck0 - 1) * 100 if pd.notna(ck0) and ck0 > 0 else np.nan  
+        L += [f"- Frota: {num(kl0)} → {num(kl)} km/L ({num(var_kl, 1)}%) | "
+              f"custo/km {brl(ck0)} → {brl(ck)} ({num(var_ck, 1)}%)"]
         ant_ok = True
 
     L += ["", "FICAR DE OLHO"]

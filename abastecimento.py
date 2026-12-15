@@ -12,7 +12,7 @@ from anthropic import Anthropic
 from dotenv import load_dotenv
 from sqlalchemy import create_engine, text
 
-BASE = os.path.dirname(os.path.abspath(__file__))  
+BASE = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(BASE, ".env"))
 logging.basicConfig(
     level=logging.INFO,
@@ -29,8 +29,9 @@ def env(chave, padrao=""):
 DIAS = 7
 EXCLUIR = [x.strip().upper() for x in env("COMBUSTIVEIS_EXCLUIDOS", "ARLA").split(",") if x.strip()]
 LINHA = "=" * 60
-MIN_KM = float(env("MIN_KM_COMPARACAO", "100"))       
-VARIACAO = float(env("VARIACAO_MIN_PERCENTUAL", "5"))  
+MIN_KM = float(env("MIN_KM_COMPARACAO", "100"))
+VARIACAO = float(env("VARIACAO_MIN_PERCENTUAL", "5"))
+
 
 def num(v, c=2):
     return "n/d" if pd.isna(v) else f"{v:,.{c}f}".replace(",", "X").replace(".", ",").replace("X", ".")
@@ -53,6 +54,7 @@ def engine():
     cs = (f"DRIVER={env('DB_DRIVER', '{ODBC Driver 18 for SQL Server}')};SERVER={env('DB_SERVER')};"
           f"DATABASE={env('DB_DATABASE')};{auth}TrustServerCertificate=yes;")
     return create_engine("mssql+pyodbc:///?odbc_connect=" + urllib.parse.quote_plus(cs))
+
 
 def tratar(df):
     cols_num = ["LITROS", "ULT_KM", "KM_ATUAL", "VALOR_EMISSAO", "KM_RODADO", "MEDIA_REALIZADA", "MEDIA_ESPERADA"]
@@ -78,7 +80,7 @@ def tratar(df):
     meta = df["MEDIA_ESPERADA"].where(df["MEDIA_ESPERADA"] > 0)
     df["DIAGNOSTICO"] = np.select(
         [df["ERRO_HODO"], meta.isna(), df["MEDIA_REALIZADA"].isna(),
-        df["MEDIA_REALIZADA"] < meta * 0.85, df["MEDIA_REALIZADA"] < meta],
+         df["MEDIA_REALIZADA"] < meta * 0.85, df["MEDIA_REALIZADA"] < meta],
         ["ERRO HODOMETRO", "SEM META", "SEM KM/LITROS VALIDOS", "CRITICO (>15% ABAIXO)", "ABAIXO DA META"],
         default="NORMAL",
     )
@@ -105,6 +107,7 @@ def resumir(df, chave):
             default="DENTRO DA META",
         )
     return r.drop(columns=["_L", "_V"]).round(2).sort_values("KM", ascending=False).reset_index()
+
 
 def kpis(df):
     km = df["KM_RODADO"].sum()
@@ -139,7 +142,7 @@ def observacoes(atual_df, ant_df, veic, comp):
     else:
         kl0, ck0 = kpis(ant_df)
         var_kl = (kl / kl0 - 1) * 100 if pd.notna(kl0) and kl0 > 0 else np.nan
-        var_ck = (ck / ck0 - 1) * 100 if pd.notna(ck0) and ck0 > 0 else np.nan  
+        var_ck = (ck / ck0 - 1) * 100 if pd.notna(ck0) and ck0 > 0 else np.nan
         L += [f"- Frota: {num(kl0)} → {num(kl)} km/L ({num(var_kl, 1)}%) | "
               f"custo/km {brl(ck0)} → {brl(ck)} ({num(var_ck, 1)}%)"]
         ant_ok = True
@@ -227,6 +230,7 @@ def analise_ia(base, periodo):
         log.exception("Falha na análise via Claude")
         return None
 
+
 def salvar_excel(caminho, texto, abas):
     with pd.ExcelWriter(caminho, engine="xlsxwriter", datetime_format="dd/mm/yyyy") as w:
         pd.DataFrame({"RELATORIO": texto.splitlines()}).to_excel(w, sheet_name="Relatorio", index=False)
@@ -266,10 +270,11 @@ def enviar_email(assunto, corpo, anexo=None):
     except Exception:
         log.exception("Falha ao enviar e-mail")
 
+
 def main():
     obj = env("DB_OBJETO")
     if not (env("DB_SERVER") and env("DB_DATABASE") and obj.replace(".", "").replace("_", "").isalnum()):
-       raise RuntimeError("Verifique DB_SERVER, DB_DATABASE e DB_OBJETO no .env")
+        raise RuntimeError("Verifique DB_SERVER, DB_DATABASE e DB_OBJETO no .env")
 
     hoje = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
     ini = hoje - timedelta(days=DIAS)
@@ -284,9 +289,9 @@ def main():
         FROM {obj}
         WHERE DATA_TRANSACAO >= :ini AND DATA_TRANSACAO < :fim
         ORDER BY PLACA, DATA_TRANSACAO, KM_ATUAL"""), engine(),
-        params={"ini": ini - timedelta(days=DIAS), "fim": hoje})  
+        params={"ini": ini - timedelta(days=DIAS), "fim": hoje})
 
-    if not df.empty:  
+    if not df.empty:
         df["DATA_TRANSACAO"] = pd.to_datetime(df["DATA_TRANSACAO"])
         df = tratar(df)
     atual_df = df[df["DATA_TRANSACAO"] >= ini].copy() if not df.empty else df

@@ -74,7 +74,7 @@ def tratar(df):
     meta = df["MEDIA_ESPERADA"].where(df["MEDIA_ESPERADA"] > 0)
     df["DIAGNOSTICO"] = np.select(
         [df["ERRO_HODO"], meta.isna(), df["MEDIA_REALIZADA"].isna(),
-         df["MEDIA_REALIZADA"] < meta * 0.85, df["MEDIA_REALIZADA"] < meta],
+        df["MEDIA_REALIZADA"] < meta * 0.85, df["MEDIA_REALIZADA"] < meta],
         ["ERRO HODOMETRO", "SEM META", "SEM KM/LITROS VALIDOS", "CRITICO (>15% ABAIXO)", "ABAIXO DA META"],
         default="NORMAL",
     )

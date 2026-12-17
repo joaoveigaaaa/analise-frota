@@ -241,50 +241,125 @@ def salvar_excel(caminho, texto, abas):
         fmt_data = wb.add_format({"num_format": "dd/mm/yyyy"})
         fmt_input = wb.add_format({"num_format": "dd/mm/yyyy", "bg_color": "#FFF2CC", "border": 1})
         fmt_titulo = wb.add_format({"bold": True, "font_size": 12, "bg_color": "#D9E1F2", "border": 1})
+        fmt_header = wb.add_format({"bold": True, "bg_color": "#D9E1F2", "border": 1})
         fmt_sec = wb.add_format({"bold": True, "bg_color": "#EDEDED"})
         fmt_label = wb.add_format({"bold": True})
         fmt_num = wb.add_format({"num_format": "#,##0.00"})
         fmt_int = wb.add_format({"num_format": "#,##0"})
         fmt_brl = wb.add_format({"num_format": "R$ #,##0.00"})
 
-        # 1) Cria primeiro as abas de dados (inclui 'base_ano')
-        for nome, d in abas.items():
-            d.to_excel(w, sheet_name=nome, index=False)
-            ws = w.sheets[nome]
-            ws.freeze_panes(1, 0)
-            ws.autofilter(0, 0, max(len(d), 1), max(len(d.columns) - 1, 0))
-            ws.set_column(0, max(len(d.columns) - 1, 0), 16)
-            for i, col in enumerate(d.columns):
-                if col in ("DATA", "DATA_TRANSACAO"):
-                    ws.set_column(i, i, 14, fmt_data)
+        df_base = abas["base_ano"]
+        col_letra = lambda c: chr(65 + df_base.columns.get_loc(c))
+        n = max(len(df_base) + 1, 2)
 
-        # 2) Cria a aba 'Relatorio' e move para a 1ª posição
+        # Referências fixas da aba 'base_ano'
+        c_data = f"'base_ano'!${col_letra('DATA')}$2:${col_letra('DATA')}${n}"
+        c_mes = f"'base_ano'!${col_letra('MES')}$2:${col_letra('MES')}${n}"
+        c_placa = f"'base_ano'!${col_letra('PLACA')}$2:${col_letra('PLACA')}${n}"
+        c_modelo = f"'base_ano'!${col_letra('MODELO')}$2:${col_letra('MODELO')}${n}"
+        c_filial = f"'base_ano'!${col_letra('FILIAL')}$2:${col_letra('FILIAL')}${n}"
+        c_mot = f"'base_ano'!${col_letra('MOTORISTA')}$2:${col_letra('MOTORISTA')}${n}"
+        c_posto = f"'base_ano'!${col_letra('NOME_FORNECEDOR')}$2:${col_letra('NOME_FORNECEDOR')}${n}"
+        c_litros = f"'base_ano'!${col_letra('LITROS')}$2:${col_letra('LITROS')}${n}"
+        c_km = f"'base_ano'!${col_letra('KM_RODADO')}$2:${col_letra('KM_RODADO')}${n}"
+        c_valor = f"'base_ano'!${col_letra('VALOR_EMISSAO')}$2:${col_letra('VALOR_EMISSAO')}${n}"
+        c_media = f"'base_ano'!${col_letra('MEDIA_REALIZADA')}$2:${col_letra('MEDIA_REALIZADA')}${n}"
+        c_meta = f"'base_ano'!${col_letra('MEDIA_ESPERADA')}$2:${col_letra('MEDIA_ESPERADA')}${n}"
+        c_diag = f"'base_ano'!${col_letra('DIAGNOSTICO')}$2:${col_letra('DIAGNOSTICO')}${n}"
+
+        # Critério global ligado às células B2 e B3 da aba 'Relatorio'
+        b2 = "Relatorio!$B$2"
+        b3 = "Relatorio!$B$3"
+        crit_global = f'{c_data},">="&{b2},{c_data},"<="&{b3}'
+        tem_datas = f'IF(OR({b2}="",{b3}=""),"",'
+
+        # =====================================================================
+        # 1) ABA 'base_ano' (fonte bruta do ano inteiro)
+        # =====================================================================
+        df_base.to_excel(w, sheet_name="base_ano", index=False)
+        ws_base = w.sheets["base_ano"]
+        ws_base.freeze_panes(1, 0)
+        ws_base.autofilter(0, 0, max(len(df_base), 1), max(len(df_base.columns) - 1, 0))
+        ws_base.set_column(0, max(len(df_base.columns) - 1, 0), 16)
+        for i, col in enumerate(df_base.columns):
+            if col in ("DATA", "DATA_TRANSACAO"):
+                ws_base.set_column(i, i, 14, fmt_data)
+
+        # Função auxiliar para criar abas de resumo 100% dinâmicas
+        def criar_aba_resumo(nome_aba, titulo_chave, valores_chave, ref_coluna, is_data=False):
+            ws = wb.add_worksheet(nome_aba)
+            ws.freeze_panes(1, 0)
+            headers = [titulo_chave, "ABASTECIMENTOS", "LITROS", "KM", "VALOR", "KM_L", "CUSTO_KM", "PRECO_LITRO"]
+            for c_idx, h in enumerate(headers):
+                ws.write(0, c_idx, h, fmt_header)
+
+            for r_idx, val in enumerate(valores_chave, start=1):
+                excel_row = r_idx + 1
+                if is_data:
+                    ws.write_datetime(r_idx, 0, pd.to_datetime(val), fmt_data)
+                else:
+                    ws.write(r_idx, 0, val)
+
+                crit = f'{crit_global},{ref_coluna},A{excel_row}'
+                ws.write_formula(r_idx, 1, f"={tem_datas}COUNTIFS({crit}))", fmt_int)
+                ws.write_formula(r_idx, 2, f"={tem_datas}SUMIFS({c_litros},{crit}))", fmt_num)
+                ws.write_formula(r_idx, 3, f"={tem_datas}SUMIFS({c_km},{crit}))", fmt_num)
+                ws.write_formula(r_idx, 4, f"={tem_datas}SUMIFS({c_valor},{crit}))", fmt_brl)
+                ws.write_formula(r_idx, 5, f"={tem_datas}IFERROR(D{excel_row}/C{excel_row},0))", fmt_num)
+                ws.write_formula(r_idx, 6, f"={tem_datas}IFERROR(E{excel_row}/D{excel_row},0))", fmt_brl)
+                ws.write_formula(r_idx, 7, f"={tem_datas}IFERROR(E{excel_row}/C{excel_row},0))", fmt_brl)
+
+            ws.autofilter(0, 0, max(len(valores_chave), 1), len(headers) - 1)
+            ws.set_column(0, 0, 24 if not is_data else 14)
+            ws.set_column(1, len(headers) - 1, 16)
+
+        # =====================================================================
+        # 2) ABAS DE RESUMO DINÂMICAS (todas filtram por Relatorio!B2 e B3)
+        # =====================================================================
+        criar_aba_resumo("por_mes", "MES", sorted(df_base["MES"].dropna().unique()), c_mes)
+        criar_aba_resumo("por_dia", "DATA", sorted(df_base["DATA"].dropna().unique()), c_data, is_data=True)
+        criar_aba_resumo("por_veiculo", "PLACA", sorted(df_base["PLACA"].dropna().unique()), c_placa)
+        criar_aba_resumo("por_filial", "FILIAL", sorted(df_base["FILIAL"].dropna().unique()), c_filial)
+        criar_aba_resumo("por_motorista", "MOTORISTA", sorted(df_base["MOTORISTA"].dropna().unique()), c_mot)
+        criar_aba_resumo("por_posto", "NOME_FORNECEDOR", sorted(df_base["NOME_FORNECEDOR"].dropna().unique()), c_posto)
+
+        # =====================================================================
+        # 3) ABA 'alertas' DINÂMICA (FILTER no Excel 365)
+        # =====================================================================
+        ws_alert = wb.add_worksheet("alertas")
+        ws_alert.freeze_panes(1, 0)
+        headers_al = ["DATA", "PLACA", "MODELO", "FILIAL", "KM_RODADO", "MEDIA_REALIZADA", "MEDIA_ESPERADA", "DIAGNOSTICO"]
+        for c_idx, h in enumerate(headers_al):
+            ws_alert.write(0, c_idx, h, fmt_header)
+
+        cond_al = (
+            f'({c_data}>={b2})*({c_data}<={b3})*'
+            f'({c_diag}<>"NORMAL")*({c_diag}<>"SEM META")'
+        )
+        ws_alert.write_formula(
+            "A2",
+            f'=IF(OR({b2}="",{b3}=""),"",'
+            f'IFERROR(FILTER(CHOOSE({{1,2,3,4,5,6,7,8}},{c_data},{c_placa},{c_modelo},{c_filial},{c_km},{c_media},{c_meta},{c_diag}),'
+            f'{cond_al},"Sem alertas no período."),"Use Excel 365 para filtro automático."))',
+        )
+        ws_alert.set_column(0, 0, 14, fmt_data)
+        ws_alert.set_column(1, 7, 18)
+
+        # =====================================================================
+        # 4) ABA 'Relatorio' (1ª aba, com o filtro global B2 e B3)
+        # =====================================================================
         ws_rel = wb.add_worksheet("Relatorio")
         wb.worksheets_objs.insert(0, wb.worksheets_objs.pop())
         ws_rel.set_column(0, 0, 34)
         ws_rel.set_column(1, 1, 22)
         ws_rel.set_column(2, 2, 70)
 
-        ws_rel.merge_range("A1:B1", "FILTRO POR PERÍODO (ESCOLHA AS DATAS)", fmt_titulo)
+        ws_rel.merge_range("A1:B1", "FILTRO GLOBAL (VALE PARA TODAS AS ABAS)", fmt_titulo)
         ws_rel.write("A2", "Data Inicial:", fmt_label)
         ws_rel.write("A3", "Data Final:", fmt_label)
         ws_rel.write_blank("B2", None, fmt_input)
         ws_rel.write_blank("B3", None, fmt_input)
 
-        # Mapeia as colunas da aba 'base_ano' dinamicamente
-        df_base = abas["base_ano"]
-        col_letra = lambda c: chr(65 + df_base.columns.get_loc(c))
-        n = max(len(df_base) + 1, 2)
-        c_data = f"'base_ano'!${col_letra('DATA')}$2:${col_letra('DATA')}${n}"
-        c_litros = f"'base_ano'!${col_letra('LITROS')}$2:${col_letra('LITROS')}${n}"
-        c_km = f"'base_ano'!${col_letra('KM_RODADO')}$2:${col_letra('KM_RODADO')}${n}"
-        c_valor = f"'base_ano'!${col_letra('VALOR_EMISSAO')}$2:${col_letra('VALOR_EMISSAO')}${n}"
-        c_diag = f"'base_ano'!${col_letra('DIAGNOSTICO')}$2:${col_letra('DIAGNOSTICO')}${n}"
-
-        crit = f'{c_data},">="&$B$2,{c_data},"<="&$B$3'
-        tem_datas = 'IF(OR($B$2="",$B$3=""),"",'
-
-        # --- Cabeçalho dinâmico ---
         ws_rel.merge_range("A5:B5", "RELATÓRIO COMPLETO DO PERÍODO", fmt_titulo)
         ws_rel.write_formula(
             "A6",
@@ -292,70 +367,52 @@ def salvar_excel(caminho, texto, abas):
             fmt_label,
         )
 
-        # --- 1. RESUMO (100% dinâmico por B2 e B3) ---
+        # 1. RESUMO
         ws_rel.merge_range("A8:B8", "1. RESUMO", fmt_sec)
         ws_rel.write("A9", "Abastecimentos no período:", fmt_label)
-        ws_rel.write_formula("B9", f"={tem_datas}COUNTIFS({crit}))", fmt_int)
-
+        ws_rel.write_formula("B9", f"={tem_datas}COUNTIFS({crit_global}))", fmt_int)
         ws_rel.write("A10", "KM rodados:", fmt_label)
-        ws_rel.write_formula("B10", f"={tem_datas}SUMIFS({c_km},{crit}))", fmt_num)
-
+        ws_rel.write_formula("B10", f"={tem_datas}SUMIFS({c_km},{crit_global}))", fmt_num)
         ws_rel.write("A11", "Litros abastecidos:", fmt_label)
-        ws_rel.write_formula("B11", f"={tem_datas}SUMIFS({c_litros},{crit}))", fmt_num)
-
+        ws_rel.write_formula("B11", f"={tem_datas}SUMIFS({c_litros},{crit_global}))", fmt_num)
         ws_rel.write("A12", "Gasto total:", fmt_label)
-        ws_rel.write_formula("B12", f"={tem_datas}SUMIFS({c_valor},{crit}))", fmt_brl)
-
+        ws_rel.write_formula("B12", f"={tem_datas}SUMIFS({c_valor},{crit_global}))", fmt_brl)
         ws_rel.write("A13", "Média da frota (km/L):", fmt_label)
         ws_rel.write_formula("B13", f"={tem_datas}IFERROR(B10/B11,0))", fmt_num)
-
         ws_rel.write("A14", "Custo por km rodado:", fmt_label)
         ws_rel.write_formula("B14", f"={tem_datas}IFERROR(B12/B10,0))", fmt_brl)
 
-        # --- 2. SITUAÇÃO VS META (100% dinâmico por B2 e B3) ---
+        # 2. SITUAÇÃO VS META
         ws_rel.merge_range("A16:B16", "2. SITUAÇÃO VS META (por abastecimento)", fmt_sec)
         ws_rel.write("A17", "Normal (dentro da meta):")
-        ws_rel.write_formula("B17", f'={tem_datas}COUNTIFS({crit},{c_diag},"NORMAL"))', fmt_int)
-
+        ws_rel.write_formula("B17", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"NORMAL"))', fmt_int)
         ws_rel.write("A18", "Abaixo da meta:")
-        ws_rel.write_formula("B18", f'={tem_datas}COUNTIFS({crit},{c_diag},"ABAIXO DA META"))', fmt_int)
-
+        ws_rel.write_formula("B18", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"ABAIXO DA META"))', fmt_int)
         ws_rel.write("A19", "Crítico (>15% abaixo):")
-        ws_rel.write_formula("B19", f'={tem_datas}COUNTIFS({crit},{c_diag},"CRITICO (>15% ABAIXO)"))', fmt_int)
-
+        ws_rel.write_formula("B19", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"CRITICO (>15% ABAIXO)"))', fmt_int)
         ws_rel.write("A20", "Sem meta cadastrada:")
-        ws_rel.write_formula("B20", f'={tem_datas}COUNTIFS({crit},{c_diag},"SEM META"))', fmt_int)
-
+        ws_rel.write_formula("B20", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"SEM META"))', fmt_int)
         ws_rel.write("A21", "Sem KM/litros válidos:")
-        ws_rel.write_formula("B21", f'={tem_datas}COUNTIFS({crit},{c_diag},"SEM KM/LITROS VALIDOS"))', fmt_int)
+        ws_rel.write_formula("B21", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"SEM KM/LITROS VALIDOS"))', fmt_int)
 
-        # --- 3. QUALIDADE DOS DADOS / ERROS DE HODÔMETRO (100% dinâmico) ---
+        # 3. QUALIDADE DOS DADOS
         ws_rel.merge_range("A23:B23", "3. QUALIDADE DOS DADOS", fmt_sec)
         ws_rel.write("A24", "Erros de hodômetro:")
-        ws_rel.write_formula("B24", f'={tem_datas}COUNTIFS({crit},{c_diag},"ERRO HODOMETRO"))', fmt_int)
+        ws_rel.write_formula("B24", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"ERRO HODOMETRO"))', fmt_int)
 
-        # --- 4. VEÍCULOS CRÍTICOS / ALERTAS (lista automática no Excel 365) ---
+        # 4. CRÍTICOS E ERROS NO PERÍODO
         ws_rel.merge_range("A26:B26", "4. DETALHE DE CRÍTICOS E ERROS (FILTRADO POR DATA)", fmt_sec)
-        ws_rel.write(
-            "A27",
-            "Se usar Excel 365, a lista de placas abaixo aparece sozinha ao preencher B2 e B3. "
-            "No Excel antigo, use a aba 'alertas' filtrando pela coluna DATA.",
-        )
-        c_placa = f"'base_ano'!${col_letra('PLACA')}$2:${col_letra('PLACA')}${n}"
-        c_modelo = f"'base_ano'!${col_letra('MODELO')}$2:${col_letra('MODELO')}${n}"
-        c_media = f"'base_ano'!${col_letra('MEDIA_REALIZADA')}$2:${col_letra('MEDIA_REALIZADA')}${n}"
-        c_meta = f"'base_ano'!${col_letra('MEDIA_ESPERADA')}$2:${col_letra('MEDIA_ESPERADA')}${n}"
-        cond = (
+        cond_crit = (
             f'({c_data}>=$B$2)*({c_data}<=$B$3)*'
             f'(({c_diag}="CRITICO (>15% ABAIXO)")+({c_diag}="ERRO HODOMETRO"))'
         )
         ws_rel.write_formula(
-            "A29",
+            "A28",
             f'=IF(OR($B$2="",$B$3=""),"",'
-            f'IFERROR(FILTER(CHOOSE({{1,2,3,4,5}},{c_placa},{c_modelo},{c_media},{c_meta},{c_diag}),{cond},"Nenhum crítico ou erro no período."),"Use a aba alertas."))',
+            f'IFERROR(FILTER(CHOOSE({{1,2,3,4,5}},{c_placa},{c_modelo},{c_media},{c_meta},{c_diag}),'
+            f'{cond_crit},"Nenhum crítico ou erro no período."),"Use a aba alertas."))',
         )
-
-
+        
 def enviar_email(assunto, corpo, anexo=None):
     rem, senha, dest = env("EMAIL_REMETENTE"), env("EMAIL_SENHA"), env("EMAIL_DESTINATARIOS")
     if not (rem and senha and dest):
@@ -390,11 +447,11 @@ def main():
         raise RuntimeError("Verifique DB_SERVER, DB_DATABASE e DB_OBJETO no .env")
 
     hoje = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-    fim = hoje.replace(day=1)                              # 1º dia do mês atual (exclusivo para o relatório fechado)
-    ini = (fim - timedelta(days=1)).replace(day=1)         # 1º dia do mês anterior
-    ini_ant = (ini - timedelta(days=1)).replace(day=1)     # 1º dia de 2 meses atrás
+    fim = hoje.replace(day=1)                              
+    ini = (fim - timedelta(days=1)).replace(day=1)         
+    ini_ant = (ini - timedelta(days=1)).replace(day=1)     
     ultimo_dia = fim - timedelta(days=1)
-    ini_ano = datetime(ini.year, 1, 1)                     # 1º de janeiro do ano do relatório
+    ini_ano = datetime(ini.year, 1, 1)                     
 
     periodo = f"{ini:%d/%m/%Y} a {ultimo_dia:%d/%m/%Y}"
     assunto = f"Relatório Mensal de Frota ({periodo})"

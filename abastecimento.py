@@ -252,7 +252,6 @@ def salvar_excel(caminho, texto, abas):
         col_letra = lambda c: chr(65 + df_base.columns.get_loc(c))
         n = max(len(df_base) + 1, 2)
 
-        # Referências fixas da aba 'base_ano'
         c_data = f"'base_ano'!${col_letra('DATA')}$2:${col_letra('DATA')}${n}"
         c_mes = f"'base_ano'!${col_letra('MES')}$2:${col_letra('MES')}${n}"
         c_placa = f"'base_ano'!${col_letra('PLACA')}$2:${col_letra('PLACA')}${n}"
@@ -267,15 +266,11 @@ def salvar_excel(caminho, texto, abas):
         c_meta = f"'base_ano'!${col_letra('MEDIA_ESPERADA')}$2:${col_letra('MEDIA_ESPERADA')}${n}"
         c_diag = f"'base_ano'!${col_letra('DIAGNOSTICO')}$2:${col_letra('DIAGNOSTICO')}${n}"
 
-        # Critério global ligado às células B2 e B3 da aba 'Relatorio'
         b2 = "Relatorio!$B$2"
         b3 = "Relatorio!$B$3"
         crit_global = f'{c_data},">="&{b2},{c_data},"<="&{b3}'
         tem_datas = f'IF(OR({b2}="",{b3}=""),"",'
 
-        # =====================================================================
-        # 1) ABA 'base_ano' (fonte bruta do ano inteiro)
-        # =====================================================================
         df_base.to_excel(w, sheet_name="base_ano", index=False)
         ws_base = w.sheets["base_ano"]
         ws_base.freeze_panes(1, 0)
@@ -285,7 +280,6 @@ def salvar_excel(caminho, texto, abas):
             if col in ("DATA", "DATA_TRANSACAO"):
                 ws_base.set_column(i, i, 14, fmt_data)
 
-        # Função auxiliar para criar abas de resumo 100% dinâmicas
         def criar_aba_resumo(nome_aba, titulo_chave, valores_chave, ref_coluna, is_data=False):
             ws = wb.add_worksheet(nome_aba)
             ws.freeze_panes(1, 0)
@@ -311,11 +305,7 @@ def salvar_excel(caminho, texto, abas):
 
             ws.autofilter(0, 0, max(len(valores_chave), 1), len(headers) - 1)
             ws.set_column(0, 0, 24 if not is_data else 14)
-            ws.set_column(1, len(headers) - 1, 16)
 
-        # =====================================================================
-        # 2) ABAS DE RESUMO DINÂMICAS (todas filtram por Relatorio!B2 e B3)
-        # =====================================================================
         criar_aba_resumo("por_mes", "MES", sorted(df_base["MES"].dropna().unique()), c_mes)
         criar_aba_resumo("por_dia", "DATA", sorted(df_base["DATA"].dropna().unique()), c_data, is_data=True)
         criar_aba_resumo("por_veiculo", "PLACA", sorted(df_base["PLACA"].dropna().unique()), c_placa)
@@ -323,9 +313,6 @@ def salvar_excel(caminho, texto, abas):
         criar_aba_resumo("por_motorista", "MOTORISTA", sorted(df_base["MOTORISTA"].dropna().unique()), c_mot)
         criar_aba_resumo("por_posto", "NOME_FORNECEDOR", sorted(df_base["NOME_FORNECEDOR"].dropna().unique()), c_posto)
 
-        # =====================================================================
-        # 3) ABA 'alertas' DINÂMICA (FILTER no Excel 365)
-        # =====================================================================
         ws_alert = wb.add_worksheet("alertas")
         ws_alert.freeze_panes(1, 0)
         headers_al = ["DATA", "PLACA", "MODELO", "FILIAL", "KM_RODADO", "MEDIA_REALIZADA", "MEDIA_ESPERADA", "DIAGNOSTICO"]
@@ -345,9 +332,6 @@ def salvar_excel(caminho, texto, abas):
         ws_alert.set_column(0, 0, 14, fmt_data)
         ws_alert.set_column(1, 7, 18)
 
-        # =====================================================================
-        # 4) ABA 'Relatorio' (1ª aba, com o filtro global B2 e B3)
-        # =====================================================================
         ws_rel = wb.add_worksheet("Relatorio")
         wb.worksheets_objs.insert(0, wb.worksheets_objs.pop())
         ws_rel.set_column(0, 0, 34)
@@ -367,7 +351,6 @@ def salvar_excel(caminho, texto, abas):
             fmt_label,
         )
 
-        # 1. RESUMO
         ws_rel.merge_range("A8:B8", "1. RESUMO", fmt_sec)
         ws_rel.write("A9", "Abastecimentos no período:", fmt_label)
         ws_rel.write_formula("B9", f"={tem_datas}COUNTIFS({crit_global}))", fmt_int)
@@ -382,7 +365,6 @@ def salvar_excel(caminho, texto, abas):
         ws_rel.write("A14", "Custo por km rodado:", fmt_label)
         ws_rel.write_formula("B14", f"={tem_datas}IFERROR(B12/B10,0))", fmt_brl)
 
-        # 2. SITUAÇÃO VS META
         ws_rel.merge_range("A16:B16", "2. SITUAÇÃO VS META (por abastecimento)", fmt_sec)
         ws_rel.write("A17", "Normal (dentro da meta):")
         ws_rel.write_formula("B17", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"NORMAL"))', fmt_int)
@@ -395,12 +377,10 @@ def salvar_excel(caminho, texto, abas):
         ws_rel.write("A21", "Sem KM/litros válidos:")
         ws_rel.write_formula("B21", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"SEM KM/LITROS VALIDOS"))', fmt_int)
 
-        # 3. QUALIDADE DOS DADOS
         ws_rel.merge_range("A23:B23", "3. QUALIDADE DOS DADOS", fmt_sec)
         ws_rel.write("A24", "Erros de hodômetro:")
         ws_rel.write_formula("B24", f'={tem_datas}COUNTIFS({crit_global},{c_diag},"ERRO HODOMETRO"))', fmt_int)
 
-        # 4. CRÍTICOS E ERROS NO PERÍODO
         ws_rel.merge_range("A26:B26", "4. DETALHE DE CRÍTICOS E ERROS (FILTRADO POR DATA)", fmt_sec)
         cond_crit = (
             f'({c_data}>=$B$2)*({c_data}<=$B$3)*'
@@ -412,7 +392,7 @@ def salvar_excel(caminho, texto, abas):
             f'IFERROR(FILTER(CHOOSE({{1,2,3,4,5}},{c_placa},{c_modelo},{c_media},{c_meta},{c_diag}),'
             f'{cond_crit},"Nenhum crítico ou erro no período."),"Use a aba alertas."))',
         )
-        
+
 def enviar_email(assunto, corpo, anexo=None):
     rem, senha, dest = env("EMAIL_REMETENTE"), env("EMAIL_SENHA"), env("EMAIL_DESTINATARIOS")
     if not (rem and senha and dest):
